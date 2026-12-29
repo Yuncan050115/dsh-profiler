@@ -13,6 +13,10 @@ DeepSeek Harness 的运行时剖析器 + 变更回档。对标 Minecraft 服务�
 | 生态扫描 | profiles 清单 | 第三方插件统计、跨会话记忆插件检测 |
 | 诊断 | 阈值规则 | findings（启动慢 / P95 高 / 记忆缺口 / 缓存低…） |
 
+工具延迟的 P95 按当前采样窗口统计，整体和每个工具分别计数。只有 1–19 次调用时，报告显示 `low-sample`，不触发 P95 慢调用告警。满 20 次后显示 P95，告警仍按整体 P95 判断。
+
+JSON 中，`tools.sampled` 和 `tools.perTool[].count` 分别表示整体和单个工具的样本数。两处的 `p95Status` 为 `low-sample` 时，`p95Ms` 为 `null`，为 `ok` 时提供毫秒数。整体无样本时状态为 `no-sample`，保留原有的 `p95Ms: 0`。
+
 ## 安装
 
 ```bash

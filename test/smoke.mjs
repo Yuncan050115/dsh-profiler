@@ -78,7 +78,7 @@ const fakeCtx = {
   }
 }
 
-plugin.apply(fakeCtx, { enabled: true, sampleLimit: 10, slowToolMs: 100, sessionScanTtlMs: 60000, http: true })
+plugin.apply(fakeCtx, { enabled: true, sampleLimit: 20, slowToolMs: 100, sessionScanTtlMs: 60000, http: true })
 
 assert.equal(plugin.name, 'dsh-profiler')
 assert.ok(Array.isArray(plugin.inject) && plugin.inject.includes('tools'))
@@ -99,12 +99,46 @@ assert.ok(toolResult.summary.includes('工具'))
 assert.equal(toolResult.data.tools.sampled, 1)
 assert.equal(toolResult.data.tools.perTool[0].tool, 'read_file')
 assert.equal(toolResult.data.tools.perTool[0].avgMs, 120)
-assert.ok(toolResult.data.findings.some((f) => f.code === 'tools/slow-p95'), 'slow p95 finding expected')
+const slowP95 = (result) => result.data.findings.some((f) => f.code === 'tools/slow-p95')
+assert.equal(slowP95(toolResult), false)
+
+function sample(callId, ms, name = 'read_file') {
+  emit(session, { type: 'tool/call', time: 1000, data: { callId, name } })
+  emit(session, { type: 'tool/result', time: 1000 + ms, data: { callId } })
+}
+const readTools = () => tools.get('profiler_report').execute({ scope: 'tools' }, {})
+sample('c2', 10)
+sample('c3', 900)
+const small = await readTools()
+assert.equal(small.data.tools.sampled, 3)
+assert.equal(small.data.tools.p95Ms, null)
+assert.ok(small.data.findings.some((f) => f.code === 'tools/low-sample'))
+assert.equal(small.data.tools.perTool[0].p95Status, 'low-sample')
+assert.match(small.summary, /采样 3 次.*p95 low-sample/)
+assert.equal(slowP95(small), false)
+
+for (let i = 4; i <= 19; i++) sample('c' + i, 10)
+const below = await readTools()
+assert.equal(below.data.tools.p95Status, 'low-sample')
+assert.equal(slowP95(below), false)
+sample('c20', 10)
+const enough = await readTools()
+assert.equal(enough.data.tools.p95Ms, 120)
+assert.match(enough.summary, /采样 20 次.*p95 120 ms/)
+assert.equal(enough.data.tools.perTool[0].p95Ms, 120)
+assert.equal(slowP95(enough), true)
+
+// 窗口保留 20 次调用，但两个工具各自的样本都不足。
+sample('c21', 10, 'search')
+const mixed = await readTools()
+assert.equal(mixed.data.tools.p95Ms, 10)
+assert.equal(slowP95(mixed), false)
+assert.deepEqual(mixed.data.tools.perTool.map((t) => [t.count, t.p95Status]), [[19, 'low-sample'], [1, 'low-sample']])
 
 // 命令
 const cmd = await commands.get('profiler').handler({ rawInput: 'tools' })
 assert.equal(cmd.kind, 'success')
-assert.ok(cmd.text.includes('read_file'))
+assert.match(cmd.text, /read_file\s+19 次.*p95 low-sample/)
 
 // HTTP 路由
 const res = {
@@ -194,6 +228,6 @@ console.log('✓ dsh-profiler smoke test passed')
 console.log('  tool   : profiler_report')
 console.log('  command: /profiler (+rewind/restore)')
 console.log('  routes : /dsh-profiler, report.json, rewind.json, rewind/restore')
-console.log('  sample : read_file 120ms, p95', toolResult.data.tools.p95Ms + 'ms')
+console.log('  sample : 3 calls low-sample, 20 calls p95', enough.data.tools.p95Ms + 'ms')
 console.log('  rewind : snapshot→modify→restore verified (old file + new file)')
 console.log('  scans  : sessions=' + report.sessions.count + ', bundles=' + report.plugins.totalBundles)
